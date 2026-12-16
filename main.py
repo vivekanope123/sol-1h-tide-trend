@@ -155,10 +155,13 @@ class TideTrend:
                 self.closes[name].append(self.latest[name])
         self.fills += sum(1 for f in batch.get("fills", [])
                           if f.get("status") == "filled")
-        cash = int(batch["account"]["cash_quote_units"])
-        equity = int(batch["account"]["equity_quote_units"])
-        holdings = {p["symbol"]: (int(p["qty"]), int(p["cost_quote_units"]))
-                    for p in batch["account"]["positions"]}
+        account = batch["account"]
+        cash, equity = int(account["cash_quote_units"]), int(
+            account["equity_quote_units"])
+        holdings = {}
+        for position in account["positions"]:
+            holdings[position["symbol"]] = (
+                int(position["qty"]), int(position["cost_quote_units"]))
         if bar < self.warmup or equity <= 0:
             return []
         self.peak_equity = max(self.peak_equity, equity)
@@ -280,25 +283,28 @@ class TideTrend:
         return orders[:16]
 
 
-def main():
-    bot = None
-    out = sys.stdout
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
+def serve_protocol():
+    trader = None
+    writer = sys.stdout
+    while True:
+        raw_line = sys.stdin.readline()
+        if not raw_line:
+            return
+        if not raw_line.strip():
             continue
-        message = json.loads(line)
-        kind = message.get("type")
-        if kind == "hello":
-            bot = TideTrend(message)
-        elif kind == "batch":
-            reply = {"type": "reply", "seq": message["seq"],
-                     "orders": bot.step(message) if bot else []}
-            out.write(json.dumps(reply, separators=(",", ":")) + "\n")
-            out.flush()
-        elif kind == "done":
-            break
+        event = json.loads(raw_line)
+        event_kind = event.get("type")
+        if event_kind == "done":
+            return
+        if event_kind == "hello":
+            trader = TideTrend(event)
+        elif event_kind == "batch":
+            pending = trader.step(event) if trader is not None else []
+            writer.write(json.dumps(
+                {"orders": pending, "seq": event["seq"], "type": "reply"},
+                separators=(",", ":")) + "\n")
+            writer.flush()
 
 
 if __name__ == "__main__":
-    main()
+    serve_protocol()
